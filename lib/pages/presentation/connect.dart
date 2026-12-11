@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 part of 'presentation.dart';
 
 @pragma('vm:entry-point')
@@ -18,26 +19,17 @@ class _WebSocketKeepAliveHandler extends TaskHandler {
 
 mixin _ConnectMixin on _PresentationPageStateBase {
   Future<void> _startForegroundService() async {
-    // 请求忽略电池优化
+    // 请求忽略电池优化（使用 FlutterForegroundTask 内置方法，不再依赖第三方包）
     final pref = StorageManager.prefs;
-    // 对于各个厂商的定制系统 无法获取到电池优化的状态
     final bool isBatteryOptimizationDisabled = pref.getBool('isBatteryOptimizationDisabled') ?? false;
 
     if (!isBatteryOptimizationDisabled) {
-      bool? isAllDisabled = await DisableBatteryOptimization.isAllBatteryOptimizationDisabled;
-
-      if (isAllDisabled != null && !isAllDisabled) {
-        // 引导用户完成手机厂商的设置（自启动和电池优化）
-        await DisableBatteryOptimization.showDisableAllOptimizationsSettings(
-            "开启自启动",
-            "请按步骤开启自启动，否则课程在后台会断开连接",
-            "检测到系统有额外的电池优化",
-            "请按步骤关闭额外的电池优化，以保证连接稳定"
-        );
-      } else {
+      try {
         if (!await FlutterForegroundTask.isIgnoringBatteryOptimizations) {
           await FlutterForegroundTask.requestIgnoreBatteryOptimization();
         }
+      } catch (e) {
+        logger.e('请求忽略电池优化失败: $e');
       }
       pref.setBool('isBatteryOptimizationDisabled', true);
     }
@@ -181,6 +173,9 @@ mixin _ConnectMixin on _PresentationPageStateBase {
                 }
               });
               _startCountdown(limit);
+              
+              // 👇 核心：收到题目限时后，触发延时答题定时器
+              _startAutoAnswerTimer(limit);
             }
           }
           break;
@@ -221,7 +216,8 @@ mixin _ConnectMixin on _PresentationPageStateBase {
             if (extend != null && extend > 0) {
               setState(() {
                 if (_countdownSeconds != null) {
-                  _countdownSeconds = (_countdownSeconds! + extend).toInt();
+                  // 修复了类型报错
+                  _countdownSeconds = _countdownSeconds! + (extend as num).toInt();
                 }
               });
             }
@@ -330,7 +326,7 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
     if (code != 'location_checkin_need_sign') return;
 
-    // 查询所有账号签到状态
+    // 1. 先查一遍状态，看能不能白嫖老师的中心点
     final allAccounts = AccountManager.allAccounts;
     final getResults = await ApiService.sendForEachUser(
       allAccounts,
@@ -341,6 +337,7 @@ mixin _ConnectMixin on _PresentationPageStateBase {
     );
 
     int signedCount = 0;
+    int needLocationCount = 0;
 
     for (int i = 0; i < getResults.length; i++) {
       final result = getResults[i];
@@ -348,25 +345,140 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
       if (result == null) continue;
       if (!result['needLocationSignIn']) {
-        signedCount++;
+        signedCount++; // 不需要位置签到（可能已经签了，或者不是位置签到）
         continue;
       }
 
-      // 使用返回的位置信息自动签到
-      final Map<String, dynamic> session = result['session'];
+      needLocationCount++;
+      final Map<String, dynamic>? session = result['session'];
 
-      final api = RCCourseApi(user);
-      final submitResult = await api.submitLocationCheckIn(
-          widget.lessonId, session['centerLat'], session['centerLng'], session['locationName']
-      );
+      // 🌟 核心：如果接口返回了中心点，直接全自动提交！
+      if (session != null && session['centerLat'] != null && session['centerLng'] != null) {
+        final double centerLat = double.tryParse(session['centerLat'].toString()) ?? 0.0;
+        final double centerLng = double.tryParse(session['centerLng'].toString()) ?? 0.0;
+        final double radius = double.tryParse(session['radiusM']?.toString() ?? '50') ?? 50.0;
+        
+        // 🌟 加入随机漂移：在中心点附近随机一个点
+        final randomPoint = _getRandomOffsetPoint(centerLat, centerLng, radius);
 
-      if (submitResult != null && submitResult['code'] == 0) {
-        signedCount++;
+        final api = RCCourseApi(user);
+        final submitResult = await api.submitLocationCheckIn(
+            widget.lessonId, 
+            randomPoint['lat']!, 
+            randomPoint['lng']!, 
+            session['locationName'] ?? '中心点附近'
+        );
+        
+        if (submitResult != null && submitResult['code'] == 0) {
+          signedCount++;
+        }
       }
     }
 
-    // 更新时间线签到状态
+    // 如果大家都签完了，就直接更新时间线，结束。
     final total = allAccounts.length;
+    if (signedCount >= total || needLocationCount == 0) {
+      _updateEventSubtitle(event, signedCount, total);
+      return;
+    }
+
+    // 2. 如果没拿到中心点（兜底方案），弹窗问你要不要去地图选点
+    if (!mounted) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('收到位置签到'),
+        content: const Text('接口未返回中心点坐标，是否前往地图手动选点进行签到？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('忽略')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('前往选点')),
+        ],
+      ),
+    );
+
+    if (confirm != true || !mounted) return;
+
+    MapPoint? selectedPoint;
+    String? selectedAddress;
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (mapContext) => Scaffold(
+          appBar: AppBar(title: const Text('选择签到位置')),
+          body: LocationMapWidget(
+            onLocationSelectedWithAddress: (point, address) {
+              selectedPoint = point;
+              selectedAddress = address;
+            },
+          ),
+          floatingActionButton: Builder(
+            builder: (fabContext) => FloatingActionButton.extended(
+              onPressed: () {
+                if (selectedPoint != null) {
+                  Navigator.pop(fabContext, true);
+                } else {
+                  ScaffoldMessenger.of(fabContext).showSnackBar(
+                    const SnackBar(content: Text('请先在地图上点击选择位置')),
+                  );
+                }
+              },
+              icon: const Icon(Icons.check),
+              label: const Text("确认并签到"),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (selectedPoint == null || !mounted) return;
+
+    // 使用手动选的点再次提交
+    for (int i = 0; i < getResults.length; i++) {
+       final result = getResults[i];
+       final user = allAccounts[i];
+       if (result == null || !result['needLocationSignIn']) continue;
+
+       final api = RCCourseApi(user);
+       final submitResult = await api.submitLocationCheckIn(
+          widget.lessonId, selectedPoint!.latitude, selectedPoint!.longitude, selectedAddress ?? '未知位置'
+       );
+       if (submitResult != null && submitResult['code'] == 0) {
+         signedCount++;
+       }
+    }
+
+    _updateEventSubtitle(event, signedCount, total);
+  }
+
+  // =========================================================================
+  // 🌟 高级算法：在中心点半径内生成一个随机漂移点（模拟真人在教室里的位置）
+  // =========================================================================
+  Map<String, double> _getRandomOffsetPoint(double centerLat, double centerLng, double maxRadiusM) {
+    // 地球子午线周长约 40008000 米，1 度纬度约 111133 米
+    const double metersPerDegreeLat = 111133.0;
+    // 经度对应的米数随纬度变化
+    final double metersPerDegreeLng = metersPerDegreeLat * math.cos(centerLat * math.pi / 180.0);
+
+    // 随机距离：取最大半径的 5% 到 30% 之间，保证绝对在圈内，又不会太离谱
+    final double randomRatio = 0.05 + (math.Random().nextDouble() * 0.25);
+    final double randomDistance = maxRadiusM * randomRatio;
+
+    // 随机角度 (0 到 2π)
+    final double randomAngle = math.Random().nextDouble() * 2 * math.pi;
+
+    // 计算经纬度偏移量
+    final double deltaLat = (randomDistance * math.sin(randomAngle)) / metersPerDegreeLat;
+    final double deltaLng = (randomDistance * math.cos(randomAngle)) / metersPerDegreeLng;
+
+    return {
+      'lat': centerLat + deltaLat,
+      'lng': centerLng + deltaLng,
+    };
+  }
+
+  // 抽离出来更新状态的方法
+  void _updateEventSubtitle(TimelineEvent event, int signedCount, int total) {
     String subtitle;
     if (total == 0) {
       subtitle = '无账号';

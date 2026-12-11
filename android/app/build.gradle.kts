@@ -4,8 +4,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("kotlin-android")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
@@ -14,7 +12,7 @@ val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 } else {
-    println("key.properties not found. Please create it in the android directory.")
+    println("key.properties not found. Will use debug signing.")
 }
 
 kotlin {
@@ -25,7 +23,6 @@ kotlin {
 
 android {
     namespace = "com.anerycoft.coursehelper"
-    // 插件子项目被根 build.gradle.kts 强制 compileSdk 37，保持一致
     compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
@@ -33,6 +30,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
         isCoreLibraryDesugaringEnabled = true
+    }
+
+    // 👇 直接在这里关掉所有 Lint 检查，防止插件的 Java 代码解析崩溃
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+        checkDependencies = false
     }
 
     // 兼容百度地图定位
@@ -46,43 +50,34 @@ android {
 
     defaultConfig {
         applicationId = "com.anerycoft.coursehelper"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    // 如果有 key.properties 文件，就用它；没有就不创建
     signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = file(keystoreProperties["storeFile"] as String)
-            storePassword = keystoreProperties["storePassword"] as String
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
         }
     }
 
-
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
-            // signingConfig = signingConfigs.getByName("debug")
+            // 直接使用默认的 debug 签名（自用够了）
+            signingConfig = signingConfigs.getByName("debug")
             
-            // 启用代码混淆
-            isMinifyEnabled = true
-            isShrinkResources = true
-
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            // 关闭混淆和资源压缩，防止 App 闪退
+            isMinifyEnabled = false
+            isShrinkResources = false
             
-            // 禁用 lint 检查以加快构建速度并避免文件锁定问题
-            lint {
-                checkDependencies = false
-                abortOnError = false
-            }
+            // 删掉了这里的 lint 配置，因为它已经移到上面全局生效了
         }
     }
 }
@@ -94,6 +89,5 @@ flutter {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("com.baidu.lbsyun:BaiduMapSDK_Map:8.2.0")
-    // flutter_bmflocation 插件已包含 BaiduMapSDK_Location_All
     implementation("com.baidu.lbsyun:BaiduMapSDK_Util:7.6.7")
 }

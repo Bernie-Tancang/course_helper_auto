@@ -382,7 +382,7 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
                     GestureDetector(
                       onTap: () async {
                         final Uri url =
-                        Uri.parse('https://github.com/AneryCoft');
+                        Uri.parse('https://github.com/Bernie-Tancang');
                         if (await canLaunchUrl(url)) {
                           await launchUrl(
                             url,
@@ -391,7 +391,7 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
                         }
                       },
                       child: Text(
-                        'AneryCoft',
+                        'Bernie-Tancang',
                         style: TextStyle(color: colorScheme.primary)
                       ),
                     ),

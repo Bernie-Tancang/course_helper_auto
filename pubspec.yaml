@@ -79,7 +79,7 @@ dependencies:
   native_exif: ^0.8.0
   logger: ^2.8.0
   share_plus: ^13.3.1
-  disable_battery_optimization: ^1.1.2
+  #disable_battery_optimization: ^1.1.2
 
 
 dev_dependencies:

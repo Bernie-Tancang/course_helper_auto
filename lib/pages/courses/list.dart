@@ -1,3 +1,6 @@
+import '../global_settings.dart';
+import '../../utils/storage.dart';
+import '../debug/sign_test_page.dart';
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'package:dio/dio.dart';
@@ -149,6 +152,8 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
   List<dynamic> _lastOnLessonCourses = [];
   bool _hasInitialOnLessonData = false;
   bool _isVisible = false;
+  bool _enableFakeCourse = true;
+  bool _enableDebug = true; 
 
   void refreshCourses() {
     _loadCourses();
@@ -172,6 +177,9 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _enableFakeCourse = StorageManager.prefs.getBool('enable_fake_course') ?? false;
+    _enableDebug = StorageManager.prefs.getBool('enable_debug') ?? true;
+    
     _isVisible = true;
     _loadCourses();
 
@@ -279,7 +287,19 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
       } else if (PlatformManager().isRainClassroom) {
         coursesData = await RCCourseApi.getCoursesList(onLessonCourses);
       }
-
+       if ((coursesData == null || coursesData.isEmpty) && _enableFakeCourse) {
+        coursesData = [
+          Course(
+            courseId: 'test_123',
+            classId: 'test_class',
+            name: '高等奶龙',
+            teacher: '奶娃',
+            lessonId: '114514', // 假的 LessonId
+            state: true,
+            image: '',
+          )
+        ];
+      }
       if (coursesData != null && coursesData.isNotEmpty) {
         setState(() {
           _courses = coursesData!;
@@ -297,6 +317,86 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
         _isLoading = false;
       });
     }
+  }
+
+  // =========================================================================
+  // 🌟 完美多账号一键签到（各回各家，各签各课，防串班）
+  // =========================================================================
+  Future<void> _multiCheckIn(BuildContext context, String lessonId) async {
+    final allAccounts = AccountManager.allAccounts;
+    if (allAccounts.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('没有可用的账号进行签到')));
+      return;
+    }
+
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => const Center(child: CircularProgressIndicator(color: Colors.white)),
+    );
+
+    int successCount = 0;
+    int noClassCount = 0;
+    final List<String> failedAccounts = [];
+
+    await ApiService.sendForEachUser(
+      allAccounts,
+      (user) async {
+        try {
+          // 1. 核心防串班：带上该账号的 userId 去查他自己的课表
+          final url = '/api/v3/classroom/on-lesson';
+          final response = await ApiService.sendRequest(url, userId: user.uid);
+          
+          if (response == null || response.data['code'] != 0) {
+             failedAccounts.add('${user.name} (获取课表失败)');
+             return;
+          }
+
+          final onLessons = response.data['data']['onLessonClassrooms'];
+          if (onLessons == null || onLessons.isEmpty) {
+            noClassCount++;
+            return; // 没课，跳过
+          }
+
+          // 2. 拿到该账号自己的 lessonId
+          final myLessonId = onLessons.first['lessonId'].toString();
+          
+          // 3. 签到
+          final api = RCCourseApi(user);
+          final result = await api.checkIn(myLessonId);
+          
+          if (result == 0) {
+            successCount++;
+          } else if (result == 50070) {
+             failedAccounts.add('${user.name} (需要扫码)');
+          } else {
+            failedAccounts.add('${user.name} (错误码: $result)');
+          }
+        } catch (e) {
+          failedAccounts.add('${user.name} (网络异常)');
+        }
+      },
+    );
+
+    if (!mounted) return;
+    Navigator.pop(context); // 关掉加载遮罩
+
+    String msg = '✅ 签到完成！\n成功: $successCount/${allAccounts.length - noClassCount}';
+    if (noClassCount > 0) msg += '\n⚪ $noClassCount 个账号当前无课，已跳过';
+    if (failedAccounts.isNotEmpty) {
+      msg += '\n\n❌ 失败账号:\n${failedAccounts.join('\n')}';
+    }
+
+    showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(successCount == allAccounts.length - noClassCount ? '全部操作完成' : '部分失败'),
+        content: Text(msg),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('确定'))],
+      ),
+    );
   }
 
   Future<void> handleScanContent(String result) async {
@@ -585,6 +685,29 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
         backgroundColor: Theme.of(context).colorScheme.primary,
         foregroundColor: Colors.white,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.settings, color: Colors.white),
+            tooltip: '全局设置',
+            onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (context) => const GlobalSettingsPage()));
+              setState(() {
+                _enableFakeCourse = StorageManager.prefs.getBool('enable_fake_course') ?? false;
+                _enableDebug = StorageManager.prefs.getBool('enable_debug') ?? true;
+              });
+              _loadCourses();
+            },
+          ),
+          if (_enableDebug)
+            IconButton(
+              icon: const Icon(Icons.bug_report, color: Colors.white),
+              tooltip: '签到测试工具',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (context) => const SignTestPage()),
+                );
+              },
+            ),
           if (PlatformManager().isChaoxing)
             IconButton(
               icon: const Icon(Icons.group),
@@ -752,16 +875,32 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
                               ],
                             ),
                           ),
+                          
+                          // =======================================================
+                          // 修改点：在右侧添加一键签到按钮
+                          // =======================================================
                           Positioned(
                             right: 16,
                             top: 0,
                             bottom: 0,
-                            child: Align(
-                              alignment: Alignment.center,
-                              child: Icon(
-                                Icons.chevron_right,
-                                color: Colors.grey[400],
-                              ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                // 如果 lessonId 不为空，显示绿色的快速签到按钮
+                                if (course.lessonId != null)
+                                  IconButton(
+                                    icon: const Icon(Icons.check_circle, color: Colors.green, size: 28),
+                                    tooltip: '一键签到',
+                                    onPressed: () {
+                                      // 调用直接签到方法
+                                      _multiCheckIn(context, course.lessonId!);
+                                    },
+                                  ),
+                                Icon(
+                                  Icons.chevron_right,
+                                  color: Colors.grey[400],
+                                ),
+                              ],
                             ),
                           ),
                         ],

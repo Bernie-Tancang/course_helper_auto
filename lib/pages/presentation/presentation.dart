@@ -1,3 +1,5 @@
+import '../../utils/ai_helper.dart';
+import '../widget/map.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -5,7 +7,6 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart' hide Notif
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:disable_battery_optimization/disable_battery_optimization.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show WebSocket, File;
@@ -52,6 +53,12 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   String? _currentPresentationId;
   String? _currentPresentationTitle;
   final List<String> _unlockedProblemIds = [];
+  
+  // 👇 新增：用于记录 AI 已经答过的题，防止重复提交
+  final Set<String> _aiAnsweredProblemIds = {};
+  
+  // 👇 新增：延时答题定时器
+  Timer? _autoAnswerTimer;
 
   bool _isLoading = false;
   bool _isInitialized = false;
@@ -106,6 +113,30 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   int _downloadedCount = 0;
   int _downloadTotal = 0;
 
+  Future<void> _triggerAutoAnswer();
+  
+  // 👇 新增：处理延时启动逻辑
+  void _startAutoAnswerTimer(int totalSeconds) {
+    _autoAnswerTimer?.cancel();
+    
+    final enable = StorageManager.prefs.getBool('enable_ai_answer') ?? false;
+    if (!enable) return;
+
+    final delaySeconds = StorageManager.prefs.getInt('ai_delay_seconds') ?? 0;
+    int waitSeconds = totalSeconds - delaySeconds;
+
+    if (waitSeconds < 0) waitSeconds = 0; // 避免负数直接爆掉
+
+    if (waitSeconds == 0) {
+      _triggerAutoAnswer();
+    } else {
+      logger.d('🤖 AI 进入延时倒计时，将在 $waitSeconds 秒后开始答题');
+      _autoAnswerTimer = Timer(Duration(seconds: waitSeconds), () {
+        _triggerAutoAnswer();
+      });
+    }
+  }
+
   void _toSlide(int slideIndex, {bool animate = true}) {
     final targetIndex = slideIndex - 1;
     if (targetIndex < 0) return;
@@ -117,6 +148,8 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
         _currentProblem = _slides[targetIndex]['problem'];
       }
     });
+
+    // 注意：翻页时不自动带延时触发，防止乱套。只在 webSocket 收到题目时延时触发。
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_pageController.hasClients) return;
@@ -279,6 +312,7 @@ class _PresentationPageState extends _PresentationPageStateBase
     }
 
     _countdownTimer?.cancel();
+    _autoAnswerTimer?.cancel(); // 👈 释放定时器
     _ws?.close();
     _pageController.dispose();
     _scrollController.dispose();
@@ -294,6 +328,55 @@ class _PresentationPageState extends _PresentationPageStateBase
   Future<void> _initialize() async {
     await _checkToken();
     _connectWebSocket();
+  }
+
+  @override
+    Future<void> _triggerAutoAnswer() async {
+    if (_currentProblem == null) return;
+    final problem = _currentProblem!;
+    
+    final enable = StorageManager.prefs.getBool('enable_ai_answer') ?? false;
+    if (!enable) return;
+
+    if (_aiAnsweredProblemIds.contains(problem.problemId)) return;
+    _aiAnsweredProblemIds.add(problem.problemId);
+
+    // 👇 核心修改：判断是否强制发图，或者题目纯空（只抓到了 A. B. 这种空壳）
+    final forceImage = StorageManager.prefs.getBool('ai_force_image') ?? false;
+    final isTextEmpty = problem.body.trim().isEmpty || 
+                        (problem.options != null && problem.options!.every((o) => o.value.trim().isEmpty));
+
+    String? currentImageUrl;
+    if ((forceImage || isTextEmpty) && _slides.isNotEmpty && _currentSlideIndex >= 0 && _currentSlideIndex < _slides.length) {
+      currentImageUrl = _slides[_currentSlideIndex]['coverAlt'] as String?;
+    }
+
+    logger.d('🤖 触发 AI 自动答题，题目：${problem.body}');
+    if (currentImageUrl != null) {
+      logger.d('🤖 已附加 PPT 图片请求: $currentImageUrl');
+    }
+
+    final answers = await AiHelper.askAi(problem, imageUrl: currentImageUrl);
+    
+    if (answers == null || answers.isEmpty) {
+      logger.e('🤖 AI 返回空答案，取消提交');
+      return;
+    }
+
+    logger.d('🤖 AI 返回答案：$answers');
+
+    if (mounted) {
+      setState(() {
+        if (problem.problemType == 1 || problem.problemType == 2 || problem.problemType == 3) {
+          _answer = answers;
+        } else {
+          _textAnswer = answers.first;
+        }
+      });
+
+      await Future.delayed(const Duration(milliseconds: 500));
+      _submitAnswer();
+    }
   }
 
   Future<void> _checkToken() async {
@@ -315,7 +398,6 @@ class _PresentationPageState extends _PresentationPageStateBase
 
         if (result != 0) {
           if (result == 50070){
-            // 该课堂已开启动态二维码签到，请扫码签到进班
             if (mounted) {
               showDialog(
                 context: context,
