@@ -292,7 +292,7 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
           Course(
             courseId: 'test_123',
             classId: 'test_class',
-            name: '高等奶龙',
+            name: '线性奶龙与奶娃几何',
             teacher: '奶娃',
             lessonId: '114514', // 假的 LessonId
             state: true,
@@ -322,82 +322,158 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
   // =========================================================================
   // 🌟 完美多账号一键签到（各回各家，各签各课，防串班）
   // =========================================================================
-  Future<void> _multiCheckIn(BuildContext context, String lessonId) async {
-    final allAccounts = AccountManager.allAccounts;
-    if (allAccounts.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('没有可用的账号进行签到')));
-      return;
+Future<void> _multiCheckIn(
+  BuildContext context,
+  String lessonId, {
+  bool forceDirect = false,
+}) async {
+  final allAccounts = AccountManager.allAccounts;
+  if (allAccounts.isEmpty) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('没有可用的账号进行签到')),
+    );
+    return;
+  }
+
+  final use91 = StorageManager.prefs.getBool('use_source_91') ?? true;
+  final source = use91 ? 91 : 21;
+
+  if (!mounted) return;
+  showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (c) => const Center(
+      child: CircularProgressIndicator(color: Colors.white),
+    ),
+  );
+
+  int successCount = 0;
+  int noClassCount = 0;
+  final List<String> failedAccounts = [];
+
+  // 测试假课：不查课表，只让当前活跃账号直接签
+  if (forceDirect) {
+    final uid = AccountManager.currentSessionId;
+    final user = uid == null ? null : AccountManager.getAccountById(uid);
+
+    if (user == null) {
+      failedAccounts.add('当前无活跃账号');
+    } else {
+      try {
+        final result = await RCCourseApi(user).checkIn(
+          lessonId,
+          source: source,
+          joinIfNotIn: false,
+        );
+
+        if (result == 0) {
+          successCount++;
+        } else if (result == 50070 || result == 50700) {
+          failedAccounts.add('${user.name} (需要扫码 ticket)');
+        } else {
+          failedAccounts.add('${user.name} (错误码: $result)');
+        }
+      } catch (e) {
+        failedAccounts.add('${user.name} (网络异常: $e)');
+      }
     }
 
     if (!mounted) return;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (c) => const Center(child: CircularProgressIndicator(color: Colors.white)),
-    );
+    Navigator.pop(context);
 
-    int successCount = 0;
-    int noClassCount = 0;
-    final List<String> failedAccounts = [];
-
-    await ApiService.sendForEachUser(
-      allAccounts,
-      (user) async {
-        try {
-          // 1. 核心防串班：带上该账号的 userId 去查他自己的课表
-          final url = '/api/v3/classroom/on-lesson';
-          final response = await ApiService.sendRequest(url, userId: user.uid);
-          
-          if (response == null || response.data['code'] != 0) {
-             failedAccounts.add('${user.name} (获取课表失败)');
-             return;
-          }
-
-          final onLessons = response.data['data']['onLessonClassrooms'];
-          if (onLessons == null || onLessons.isEmpty) {
-            noClassCount++;
-            return; // 没课，跳过
-          }
-
-          // 2. 拿到该账号自己的 lessonId
-          final myLessonId = onLessons.first['lessonId'].toString();
-          
-          // 3. 签到
-          final api = RCCourseApi(user);
-          final result = await api.checkIn(myLessonId);
-          
-          if (result == 0) {
-            successCount++;
-          } else if (result == 50070) {
-             failedAccounts.add('${user.name} (需要扫码)');
-          } else {
-            failedAccounts.add('${user.name} (错误码: $result)');
-          }
-        } catch (e) {
-          failedAccounts.add('${user.name} (网络异常)');
-        }
-      },
-    );
-
-    if (!mounted) return;
-    Navigator.pop(context); // 关掉加载遮罩
-
-    String msg = '✅ 签到完成！\n成功: $successCount/${allAccounts.length - noClassCount}';
-    if (noClassCount > 0) msg += '\n⚪ $noClassCount 个账号当前无课，已跳过';
+    const total = 1;
+    String msg = '✅ 测试直签完成！\n成功: $successCount/$total';
     if (failedAccounts.isNotEmpty) {
-      msg += '\n\n❌ 失败账号:\n${failedAccounts.join('\n')}';
+      msg += '\n\n❌ 失败:\n${failedAccounts.join('\n')}';
     }
 
     showDialog(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text(successCount == allAccounts.length - noClassCount ? '全部操作完成' : '部分失败'),
+        title: Text(successCount == total ? '测试签到成功' : '测试签到失败'),
         content: Text(msg),
-        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('确定'))],
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('确定'),
+          ),
+        ],
       ),
     );
+    return;
   }
+
+  // 真实课程：每个账号查自己的 on-lesson，防串班
+  await ApiService.sendForEachUser(
+    allAccounts,
+    (user) async {
+      try {
+        const url = '/api/v3/classroom/on-lesson';
+        final response = await ApiService.sendRequest(url, userId: user.uid);
+
+        if (response == null || response.data['code'] != 0) {
+          failedAccounts.add('${user.name} (获取课表失败)');
+          return;
+        }
+
+        final onLessons = response.data['data']['onLessonClassrooms'];
+        if (onLessons == null || onLessons.isEmpty) {
+          noClassCount++;
+          return;
+        }
+
+        final myLessonId = onLessons.first['lessonId'].toString();
+
+        final result = await RCCourseApi(user).checkIn(
+          myLessonId,
+          source: source,
+          joinIfNotIn: false,
+        );
+
+        if (result == 0) {
+          successCount++;
+        } else if (result == 50070 || result == 50700) {
+          failedAccounts.add('${user.name} (需要扫码 ticket)');
+        } else {
+          failedAccounts.add('${user.name} (错误码: $result)');
+        }
+      } catch (e) {
+        failedAccounts.add('${user.name} (网络异常)');
+      }
+    },
+  );
+
+  if (!mounted) return;
+  Navigator.pop(context);
+
+  final effectiveTotal = allAccounts.length - noClassCount;
+  String msg = '✅ 签到完成！\n成功: $successCount/$effectiveTotal';
+  if (noClassCount > 0) {
+    msg += '\n⚪ $noClassCount 个账号当前无课，已跳过';
+  }
+  if (failedAccounts.isNotEmpty) {
+    msg += '\n\n❌ 失败账号:\n${failedAccounts.join('\n')}';
+  }
+
+  showDialog(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(
+        successCount == effectiveTotal && effectiveTotal > 0
+            ? '全部操作完成'
+            : '部分失败',
+      ),
+      content: Text(msg),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(c),
+          child: const Text('确定'),
+        ),
+      ],
+    ),
+  );
+}
 
   Future<void> handleScanContent(String result) async {
     if (!AccountManager.hasActiveSession()) {
@@ -893,7 +969,7 @@ class _CoursesPageState extends State<CoursesPage> with WidgetsBindingObserver {
                                     tooltip: '一键签到',
                                     onPressed: () {
                                       // 调用直接签到方法
-                                      _multiCheckIn(context, course.lessonId!);
+                                      _multiCheckIn(context,course.lessonId!,forceDirect: course.courseId == 'test_123' || course.lessonId == '114514',);
                                     },
                                   ),
                                 Icon(

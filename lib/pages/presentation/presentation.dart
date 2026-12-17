@@ -1,4 +1,5 @@
 import '../../utils/ai_helper.dart';
+import '../../models/user.dart';
 import '../widget/map.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -53,11 +54,11 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   String? _currentPresentationId;
   String? _currentPresentationTitle;
   final List<String> _unlockedProblemIds = [];
-  
-  // 👇 新增：用于记录 AI 已经答过的题，防止重复提交
+
+  // 用于记录 AI 已经答过的题，防止重复提交
   final Set<String> _aiAnsweredProblemIds = {};
-  
-  // 👇 新增：延时答题定时器
+
+  // 延时答题定时器
   Timer? _autoAnswerTimer;
 
   bool _isLoading = false;
@@ -90,7 +91,9 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   set _textAnswer(String? value) {
     final id = _currentProblemId;
     if (id == null) return;
-    value == null ? _textAnswersByProblem.remove(id) : _textAnswersByProblem[id] = value;
+    value == null
+        ? _textAnswersByProblem.remove(id)
+        : _textAnswersByProblem[id] = value;
   }
 
   // 图片选择相关
@@ -113,26 +116,48 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   int _downloadedCount = 0;
   int _downloadTotal = 0;
 
-  Future<void> _triggerAutoAnswer();
-  
-  // 👇 新增：处理延时启动逻辑
-  void _startAutoAnswerTimer(int totalSeconds) {
+  Future<void> _triggerAutoAnswer({String? problemId});
+
+  Problem? _findProblemById(String? id) {
+    if (id == null || id.isEmpty) return null;
+    for (final slide in _slides) {
+      final p = slide['problem'];
+      if (p is Problem && p.problemId == id) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  // 处理延时启动逻辑
+  void _startAutoAnswerTimer(int totalSeconds, {String? problemId}) {
     _autoAnswerTimer?.cancel();
-    
+
     final enable = StorageManager.prefs.getBool('enable_ai_answer') ?? false;
     if (!enable) return;
 
     final delaySeconds = StorageManager.prefs.getInt('ai_delay_seconds') ?? 0;
-    int waitSeconds = totalSeconds - delaySeconds;
 
-    if (waitSeconds < 0) waitSeconds = 0; // 避免负数直接爆掉
+    int waitSeconds;
+    if (delaySeconds <= 0) {
+      // 0 表示不延时，收到题立刻答
+      waitSeconds = 0;
+    } else {
+      int targetRemain = delaySeconds;
+      // 设置延时超过总时长时，至少保留 5 秒答题，不要一收到题就秒交
+      if (targetRemain >= totalSeconds) {
+        targetRemain = totalSeconds > 5 ? 5 : totalSeconds;
+      }
+      waitSeconds = totalSeconds - targetRemain;
+      if (waitSeconds < 0) waitSeconds = 0;
+    }
 
     if (waitSeconds == 0) {
-      _triggerAutoAnswer();
+      _triggerAutoAnswer(problemId: problemId);
     } else {
-      logger.d('🤖 AI 进入延时倒计时，将在 $waitSeconds 秒后开始答题');
+      logger.d('🤖 AI 进入延时倒计时，将在 $waitSeconds 秒后开始答题，problemId=$problemId');
       _autoAnswerTimer = Timer(Duration(seconds: waitSeconds), () {
-        _triggerAutoAnswer();
+        _triggerAutoAnswer(problemId: problemId);
       });
     }
   }
@@ -158,7 +183,7 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
         _pageController.animateToPage(
           targetIndex,
           duration: const Duration(milliseconds: 300),
-          curve: Curves.easeInOut
+          curve: Curves.easeInOut,
         );
       } else {
         _pageController.jumpToPage(targetIndex);
@@ -166,8 +191,8 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
     });
   }
 
-  Future<void> _loadPresentation(String presentationId) async {
-    if (_isLoading || presentationId == _currentPresentationId) return;
+  Future<void> _loadPresentation(String presentationId, {bool force = false}) async {
+    if (_isLoading || (!force && presentationId == _currentPresentationId)) return;
 
     setState(() {
       _isLoading = true;
@@ -190,9 +215,15 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
           _totalCount = presentation.slides.length;
           _currentPresentationId = presentationId;
           _currentPresentationTitle = presentation.title;
-          if (_slides.isNotEmpty && _currentSlideIndex >= 0 && _currentSlideIndex < _slides.length) {
+          if (_slides.isNotEmpty &&
+              _currentSlideIndex >= 0 &&
+              _currentSlideIndex < _slides.length) {
             _currentProblem = presentation.slides[_currentSlideIndex].problem;
           }
+          _isLoading = false;
+        });
+      } else {
+        setState(() {
           _isLoading = false;
         });
       }
@@ -260,10 +291,12 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
             timestamp: DateTime.fromMillisecondsSinceEpoch(dt),
             problemId: prob,
             presentationId: pres,
-            problemDt: dt
+            problemDt: dt,
           ));
 
-          if (eventType == 'problem' && prob != null && !_unlockedProblemIds.contains(prob)) {
+          if (eventType == 'problem' &&
+              prob != null &&
+              !_unlockedProblemIds.contains(prob)) {
             _unlockedProblemIds.add(prob);
           }
         });
@@ -312,7 +345,7 @@ class _PresentationPageState extends _PresentationPageStateBase
     }
 
     _countdownTimer?.cancel();
-    _autoAnswerTimer?.cancel(); // 👈 释放定时器
+    _autoAnswerTimer?.cancel();
     _ws?.close();
     _pageController.dispose();
     _scrollController.dispose();
@@ -331,24 +364,52 @@ class _PresentationPageState extends _PresentationPageStateBase
   }
 
   @override
-    Future<void> _triggerAutoAnswer() async {
-    if (_currentProblem == null) return;
-    final problem = _currentProblem!;
-    
+  Future<void> _triggerAutoAnswer({String? problemId}) async {
+    final targetId = problemId ?? _currentProblem?.problemId;
+    if (targetId == null) return;
+
     final enable = StorageManager.prefs.getBool('enable_ai_answer') ?? false;
     if (!enable) return;
 
-    if (_aiAnsweredProblemIds.contains(problem.problemId)) return;
-    _aiAnsweredProblemIds.add(problem.problemId);
+    if (_aiAnsweredProblemIds.contains(targetId)) return;
 
-    // 👇 核心修改：判断是否强制发图，或者题目纯空（只抓到了 A. B. 这种空壳）
+    Problem? problem = (_currentProblem?.problemId == targetId)
+        ? _currentProblem
+        : _findProblemById(targetId);
+    if (problem == null) {
+      logger.e('🤖 未找到题目 problemId=$targetId');
+      return;
+    }
+
+    _aiAnsweredProblemIds.add(targetId);
+
+    if (mounted) {
+      setState(() {
+        _currentProblem = problem;
+        _answer = null;
+        _textAnswer = null;
+        _selectedImages.clear();
+        _uploadedImageUrls.clear();
+      });
+    }
+
     final forceImage = StorageManager.prefs.getBool('ai_force_image') ?? false;
-    final isTextEmpty = problem.body.trim().isEmpty || 
-                        (problem.options != null && problem.options!.every((o) => o.value.trim().isEmpty));
+    final isTextEmpty = problem!.body.trim().isEmpty ||
+        (problem.options != null &&
+            problem.options!.every((o) => o.value.trim().isEmpty));
+
+    int slideIndex = _slides.indexWhere((slide) {
+      final p = slide['problem'];
+      return p is Problem && p.problemId == problem!.problemId;
+    });
+    if (slideIndex < 0) slideIndex = _currentSlideIndex;
 
     String? currentImageUrl;
-    if ((forceImage || isTextEmpty) && _slides.isNotEmpty && _currentSlideIndex >= 0 && _currentSlideIndex < _slides.length) {
-      currentImageUrl = _slides[_currentSlideIndex]['coverAlt'] as String?;
+    if ((forceImage || isTextEmpty) &&
+        _slides.isNotEmpty &&
+        slideIndex >= 0 &&
+        slideIndex < _slides.length) {
+      currentImageUrl = _slides[slideIndex]['coverAlt'] as String?;
     }
 
     logger.d('🤖 触发 AI 自动答题，题目：${problem.body}');
@@ -356,74 +417,87 @@ class _PresentationPageState extends _PresentationPageStateBase
       logger.d('🤖 已附加 PPT 图片请求: $currentImageUrl');
     }
 
-    final answers = await AiHelper.askAi(problem, imageUrl: currentImageUrl);
-    
+    List<String>? answers;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      answers = await AiHelper.askAi(problem, imageUrl: currentImageUrl);
+      if (answers != null && answers.isNotEmpty) break;
+      if (attempt == 0) {
+        await Future.delayed(const Duration(seconds: 2));
+      }
+    }
+
     if (answers == null || answers.isEmpty) {
+      // 失败后移除，允许后续重试
+      _aiAnsweredProblemIds.remove(targetId);
       logger.e('🤖 AI 返回空答案，取消提交');
       return;
     }
 
     logger.d('🤖 AI 返回答案：$answers');
 
-    if (mounted) {
-      setState(() {
-        if (problem.problemType == 1 || problem.problemType == 2 || problem.problemType == 3) {
-          _answer = answers;
-        } else {
-          _textAnswer = answers.first;
-        }
-      });
+    if (!mounted) return;
 
-      await Future.delayed(const Duration(milliseconds: 500));
-      _submitAnswer();
+    if (_currentProblem?.problemId != problem.problemId) {
+      logger.e(
+          '🤖 当前题目已切换，取消本次提交，原题=${problem.problemId}, 当前=${_currentProblem?.problemId}');
+      return;
     }
+
+    setState(() {
+      if (problem.problemType == 5) {
+        _textAnswer = answers!.first;
+      } else {
+        _answer = answers;
+      }
+    });
+
+    await Future.delayed(const Duration(milliseconds: 500));
+
+    if (!mounted || _currentProblem?.problemId != problem.problemId) return;
+    _submitAnswer();
   }
 
   Future<void> _checkToken() async {
-    final lessonToken = RCCourseApi().lessonToken;
-    if (lessonToken == null) {
-      final allAccounts = AccountManager.allAccounts;
+    final uid = AccountManager.currentSessionId;
+    if (uid == null) return;
 
-      final results = await ApiService.sendForEachUser(
-        allAccounts,
-        (user) async {
-          final api = RCCourseApi(user);
-          return await api.checkIn(widget.lessonId);
+    final user = AccountManager.getAccountById(uid);
+    if (user == null) return;
+
+    final api = RCCourseApi(user);
+    if (api.lessonToken != null && api.currentLessonId == widget.lessonId) {
+      return;
+    }
+
+    final result = await api.checkIn(
+      widget.lessonId,
+      source: RCCourseApi.preferredSource,
+      joinIfNotIn: true,
+    );
+
+    if (result == 0) return;
+
+    if (!mounted) return;
+
+    if (result == 50070 || result == 50700) {
+      showDialog(
+        context: context,
+        builder: (BuildContext context) {
+          return AlertDialog(
+            content: const Text('请先扫描动态二维码'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('确定'),
+              ),
+            ],
+          );
         },
       );
-
-      for (int i = 0; i < results.length; i++) {
-        final result = results[i];
-        final user = allAccounts[i];
-
-        if (result != 0) {
-          if (result == 50070){
-            if (mounted) {
-              showDialog(
-                context: context,
-                builder: (BuildContext context) {
-                  return AlertDialog(
-                    content: const Text('请先扫描动态二维码'),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('确定')
-                      ),
-                    ]
-                  );
-                },
-              );
-            }
-            return;
-          } else {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Uid${user.uid}签到错误：$result'))
-              );
-            }
-          }
-        }
-      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Uid${user.uid}签到错误：$result')),
+      );
     }
   }
 
@@ -437,58 +511,84 @@ class _PresentationPageState extends _PresentationPageStateBase
         }
       },
       child: Scaffold(
-        appBar: _isFullScreen ? null : AppBar(
-        title: Text(widget.title),
-      ),
-      body: _isLoading
-          ? const Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text(
-                    '加载 PPT 中...',
-                    style: TextStyle(color: Colors.grey),
+        appBar: _isFullScreen
+            ? null
+            : AppBar(
+                title: Text(widget.title),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.refresh),
+                    tooltip: '刷新课件',
+                    onPressed: () async {
+                      final pid = _currentPresentationId;
+                      if (pid == null || _isLoading) return;
+
+                      final targetSlide = _currentLessonSlideIndex;
+                      await _loadPresentation(pid, force: true);
+                      if (!mounted) return;
+
+                      if (targetSlide >= 0 && targetSlide < _slides.length) {
+                        _toSlide(targetSlide + 1, animate: false);
+                      }
+
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('课件已刷新'),
+                          duration: Duration(seconds: 1),
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),
-            )
-          : !_isInitialized
-              ? const Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 16),
-                      Text(
-                        '等待课堂数据...',
-                        style: TextStyle(color: Colors.grey),
-                      ),
-                    ],
-                  ),
-                )
-              : _isFullScreen
-                  ? ColoredBox(
-                      color: Colors.black,
-                      child: _buildFullScreenPPT(),
-                    )
-                  : Column(
+        body: _isLoading
+            ? const Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    _buildSlideViewer(),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          children: [
-                            if (_currentProblem != null)
-                              _buildProblemPanel(),
-                            _buildTimelineList(),
-                          ],
-                        ),
-                      ),
+                    CircularProgressIndicator(),
+                    SizedBox(height: 16),
+                    Text(
+                      '加载 PPT 中...',
+                      style: TextStyle(color: Colors.grey),
                     ),
                   ],
                 ),
+              )
+            : !_isInitialized
+                ? const Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        CircularProgressIndicator(),
+                        SizedBox(height: 16),
+                        Text(
+                          '等待课堂数据...',
+                          style: TextStyle(color: Colors.grey),
+                        ),
+                      ],
+                    ),
+                  )
+                : _isFullScreen
+                    ? ColoredBox(
+                        color: Colors.black,
+                        child: _buildFullScreenPPT(),
+                      )
+                    : Column(
+                        children: [
+                          _buildSlideViewer(),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              child: Column(
+                                children: [
+                                  if (_currentProblem != null) _buildProblemPanel(),
+                                  _buildTimelineList(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
       ),
     );
   }

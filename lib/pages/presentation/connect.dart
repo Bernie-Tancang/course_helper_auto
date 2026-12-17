@@ -21,7 +21,8 @@ mixin _ConnectMixin on _PresentationPageStateBase {
   Future<void> _startForegroundService() async {
     // 请求忽略电池优化（使用 FlutterForegroundTask 内置方法，不再依赖第三方包）
     final pref = StorageManager.prefs;
-    final bool isBatteryOptimizationDisabled = pref.getBool('isBatteryOptimizationDisabled') ?? false;
+    final bool isBatteryOptimizationDisabled =
+        pref.getBool('isBatteryOptimizationDisabled') ?? false;
 
     if (!isBatteryOptimizationDisabled) {
       try {
@@ -39,15 +40,12 @@ mixin _ConnectMixin on _PresentationPageStateBase {
       androidNotificationOptions: AndroidNotificationOptions(
           channelId: 'websocket_service',
           channelName: 'WebSocket Background Service',
-          channelDescription: 'Keep WebSocket connection alive'
-      ),
+          channelDescription: 'Keep WebSocket connection alive'),
       iosNotificationOptions: const IOSNotificationOptions(
-          showNotification: false
-      ),
+          showNotification: false),
       foregroundTaskOptions: ForegroundTaskOptions(
           eventAction: ForegroundTaskEventAction.repeat(5000),
-          allowWifiLock: true
-      ),
+          allowWifiLock: true),
     );
 
     // 启动前台服务
@@ -72,17 +70,23 @@ mixin _ConnectMixin on _PresentationPageStateBase {
     try {
       late String lessonUrl;
       final currentServerName = PlatformManager().currentServer.name;
-      lessonUrl = currentServerName == 'yuketang'?
-      'wss://www.yuketang.cn/wsapp/' : 'wss://$currentServerName.yuketang.cn/wsapp/';
+      lessonUrl = currentServerName == 'yuketang'
+          ? 'wss://www.yuketang.cn/wsapp/'
+          : 'wss://$currentServerName.yuketang.cn/wsapp/';
 
       final ws = await WebSocket.connect(lessonUrl);
       _ws = ws;
+
+      final uid = AccountManager.currentSessionId;
+      final user =
+          uid == null ? null : AccountManager.getAccountById(uid);
+      final auth = user == null ? null : RCCourseApi(user).lessonToken;
 
       final helloData = {
         "op": "hello",
         "userid": AccountManager.currentSessionId,
         "role": "student",
-        "auth": RCCourseApi().lessonToken,
+        "auth": auth,
         "lessonid": widget.lessonId
       };
 
@@ -158,24 +162,37 @@ mixin _ConnectMixin on _PresentationPageStateBase {
         case 'unlockproblem':
           final problemData = data['problem'];
           if (problemData != null) {
-            // WebSocket 消息中使用 'prob' 或 'sid' 作为题目ID
-            final problemId = problemData['prob'];
+            final problemId = problemData['prob']?.toString();
             final limit = problemData['limit'];
-            final dt = problemData['dt'];
+            final dtRaw = problemData['dt'];
+            final dt =
+                dtRaw == null ? null : int.tryParse(dtRaw.toString());
+
+            final matched = _findProblemById(problemId);
+
+            setState(() {
+              if (problemId != null &&
+                  !_unlockedProblemIds.contains(problemId)) {
+                _unlockedProblemIds.add(problemId);
+              }
+
+              if (matched != null) {
+                _currentProblem =
+                    dt != null ? matched.copyWith(dt: dt) : matched;
+              } else if (_currentProblem != null && dt != null) {
+                _currentProblem = _currentProblem!.copyWith(dt: dt);
+              }
+            });
+
             if (limit != null && limit > 0) {
               setState(() {
                 _countdownSeconds = limit;
-                if (problemId != null && !_unlockedProblemIds.contains(problemId)) {
-                  _unlockedProblemIds.add(problemId);
-                }
-                if (_currentProblem != null && dt != null) {
-                  _currentProblem = _currentProblem!.copyWith(dt: dt);
-                }
               });
               _startCountdown(limit);
-              
-              // 👇 核心：收到题目限时后，触发延时答题定时器
-              _startAutoAnswerTimer(limit);
+              _startAutoAnswerTimer(limit, problemId: problemId);
+            } else {
+              // 无时间限制的题也触发自动答题
+              _startAutoAnswerTimer(0, problemId: problemId);
             }
           }
           break;
@@ -184,9 +201,9 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           final presentationId = data['presentation'];
           final slideIndex = data['slideindex'];
           final timeline = data['timeline'] as List?;
-          // final shownow = data['shownow'] ?? false;
 
-          if (presentationId != null && presentationId != _currentPresentationId) {
+          if (presentationId != null &&
+              presentationId != _currentPresentationId) {
             await _loadPresentation(presentationId);
           }
 
@@ -201,23 +218,22 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
         case 'slide':
         case 'slidenav':
-          final slideIndex = op == 'slide' ?
-          data['slideindex'] : data['slide']?['si'];
+          final slideIndex =
+              op == 'slide' ? data['slideindex'] : data['slide']?['si'];
           if (slideIndex != null) {
             _toSlide(slideIndex);
           }
           break;
 
         case 'extendtime':
-          // 延时
           final problemData = data['problem'];
           if (problemData != null) {
             final extend = problemData['extend'];
             if (extend != null && extend > 0) {
               setState(() {
                 if (_countdownSeconds != null) {
-                  // 修复了类型报错
-                  _countdownSeconds = _countdownSeconds! + (extend as num).toInt();
+                  _countdownSeconds =
+                      _countdownSeconds! + (extend as num).toInt();
                 }
               });
             }
@@ -225,7 +241,6 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           break;
 
         case 'callpaused':
-          // 随机点名
           final eventData = data['event'];
           if (eventData != null) {
             final code = eventData['code'];
@@ -236,7 +251,7 @@ mixin _ConnectMixin on _PresentationPageStateBase {
                   type: 'randompick',
                   code: 'RANDOM_PICK',
                   title: eventData['title'],
-                  timestamp: DateTime.fromMillisecondsSinceEpoch(dt)
+                  timestamp: DateTime.fromMillisecondsSinceEpoch(dt),
                 ));
               });
               _notifyRandomPick(data);
@@ -245,7 +260,6 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           break;
 
         case 'showfinished':
-          // 幻灯片结束放映
           final eventData = data['event'];
           if (eventData != null) {
             final code = eventData['code'];
@@ -266,7 +280,6 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           break;
 
         case 'lessonfinished':
-          // 下课
           final eventData = data['event'];
           if (eventData != null) {
             final code = eventData['code'];
@@ -279,16 +292,24 @@ mixin _ConnectMixin on _PresentationPageStateBase {
                   type: 'event',
                   code: code,
                   title: title,
-                  timestamp: DateTime.fromMillisecondsSinceEpoch(dt)
+                  timestamp: DateTime.fromMillisecondsSinceEpoch(dt),
                 ));
               });
             }
           }
           break;
+
         case 'notification':
-          for (final notification in data['notifications']) {
-            _handleNotification(notification['content'], notification['code']);
+          final notifications = data['notifications'];
+          if (notifications is List) {
+            for (final n in notifications) {
+              await _handleNotification(
+                n['content']?.toString() ?? '',
+                n['code']?.toString() ?? '',
+              );
+            }
           }
+          break;
       }
     } catch (e) {
       logger.e('解析消息失败：$e');
@@ -305,10 +326,8 @@ mixin _ConnectMixin on _PresentationPageStateBase {
       title: '随机点名',
       body: '你被选中了：${data['name']}',
       androidDetails: const AndroidNotificationDetails(
-        'random_pick_channel',
-        '随机点名',
-        channelDescription: '雨课堂随机点名通知'
-      )
+          'random_pick_channel', '随机点名',
+          channelDescription: '雨课堂随机点名通知'),
     );
   }
 
@@ -317,8 +336,7 @@ mixin _ConnectMixin on _PresentationPageStateBase {
         type: 'notification',
         code: code,
         title: content,
-        timestamp: DateTime.now()
-    );
+        timestamp: DateTime.now());
     setState(() {
       _timeline.add(event);
     });
@@ -326,11 +344,49 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
     if (code != 'location_checkin_need_sign') return;
 
-    // 1. 先查一遍状态，看能不能白嫖老师的中心点
     final allAccounts = AccountManager.allAccounts;
+    if (allAccounts.isEmpty) {
+      _updateEventSubtitle(event, 0, 0);
+      return;
+    }
+
+    final currentUid = AccountManager.currentSessionId;
+
+    // 只处理当前在这堂课里的账号，防止异班账号被强行位置签到
+    final accountsToSign = <User>[];
+    for (final user in allAccounts) {
+      if (user.uid == currentUid) {
+        accountsToSign.add(user);
+        continue;
+      }
+
+      try {
+        final resp = await ApiService.sendRequest(
+          '/api/v3/classroom/on-lesson',
+          userId: user.uid,
+        );
+        final list =
+            resp?.data?['data']?['onLessonClassrooms'] as List?;
+        final inThisLesson = list?.any(
+                (e) => e['lessonId']?.toString() == widget.lessonId) ??
+            false;
+        if (inThisLesson) {
+          accountsToSign.add(user);
+        }
+      } catch (e) {
+        logger.e('位置签到查询账号 ${user.name} 课表失败: $e');
+      }
+    }
+
+    if (accountsToSign.isEmpty) {
+      _updateEventSubtitle(event, 0, 0);
+      return;
+    }
+
+    // 1. 先查一遍状态，看能不能白嫖老师的中心点
     final getResults = await ApiService.sendForEachUser(
-      allAccounts,
-          (user) async {
+      accountsToSign,
+      (user) async {
         final api = RCCourseApi(user);
         return await api.getCheckIn();
       },
@@ -341,48 +397,51 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
     for (int i = 0; i < getResults.length; i++) {
       final result = getResults[i];
-      final user = allAccounts[i];
+      final user = accountsToSign[i];
 
       if (result == null) continue;
       if (!result['needLocationSignIn']) {
-        signedCount++; // 不需要位置签到（可能已经签了，或者不是位置签到）
+        signedCount++;
         continue;
       }
 
       needLocationCount++;
       final Map<String, dynamic>? session = result['session'];
 
-      // 🌟 核心：如果接口返回了中心点，直接全自动提交！
-      if (session != null && session['centerLat'] != null && session['centerLng'] != null) {
-        final double centerLat = double.tryParse(session['centerLat'].toString()) ?? 0.0;
-        final double centerLng = double.tryParse(session['centerLng'].toString()) ?? 0.0;
-        final double radius = double.tryParse(session['radiusM']?.toString() ?? '50') ?? 50.0;
-        
-        // 🌟 加入随机漂移：在中心点附近随机一个点
-        final randomPoint = _getRandomOffsetPoint(centerLat, centerLng, radius);
+      // 如果接口返回了中心点，直接全自动提交 + 随机漂移
+      if (session != null &&
+          session['centerLat'] != null &&
+          session['centerLng'] != null) {
+        final double centerLat =
+            double.tryParse(session['centerLat'].toString()) ?? 0.0;
+        final double centerLng =
+            double.tryParse(session['centerLng'].toString()) ?? 0.0;
+        final double radius =
+            double.tryParse(session['radiusM']?.toString() ?? '50') ?? 50.0;
+
+        final randomPoint =
+            _getRandomOffsetPoint(centerLat, centerLng, radius);
 
         final api = RCCourseApi(user);
         final submitResult = await api.submitLocationCheckIn(
-            widget.lessonId, 
-            randomPoint['lat']!, 
-            randomPoint['lng']!, 
-            session['locationName'] ?? '中心点附近'
-        );
-        
+            widget.lessonId,
+            randomPoint['lat']!,
+            randomPoint['lng']!,
+            session['locationName'] ?? '中心点附近');
+
         if (submitResult != null && submitResult['code'] == 0) {
           signedCount++;
         }
       }
     }
 
-    // 如果大家都签完了，就直接更新时间线，结束。
-    final total = allAccounts.length;
+    final total = accountsToSign.length;
     if (signedCount >= total || needLocationCount == 0) {
       _updateEventSubtitle(event, signedCount, total);
       return;
     }
 
-    // 2. 如果没拿到中心点（兜底方案），弹窗问你要不要去地图选点
+    // 2. 没拿到中心点，弹窗兜底手动地图选点
     if (!mounted) return;
     final confirm = await showDialog<bool>(
       context: context,
@@ -390,8 +449,12 @@ mixin _ConnectMixin on _PresentationPageStateBase {
         title: const Text('收到位置签到'),
         content: const Text('接口未返回中心点坐标，是否前往地图手动选点进行签到？'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('忽略')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('前往选点')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('忽略')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('前往选点')),
         ],
       ),
     );
@@ -433,43 +496,44 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
     if (selectedPoint == null || !mounted) return;
 
-    // 使用手动选的点再次提交
     for (int i = 0; i < getResults.length; i++) {
-       final result = getResults[i];
-       final user = allAccounts[i];
-       if (result == null || !result['needLocationSignIn']) continue;
+      final result = getResults[i];
+      final user = accountsToSign[i];
+      if (result == null || !result['needLocationSignIn']) continue;
 
-       final api = RCCourseApi(user);
-       final submitResult = await api.submitLocationCheckIn(
-          widget.lessonId, selectedPoint!.latitude, selectedPoint!.longitude, selectedAddress ?? '未知位置'
-       );
-       if (submitResult != null && submitResult['code'] == 0) {
-         signedCount++;
-       }
+      final api = RCCourseApi(user);
+      final submitResult = await api.submitLocationCheckIn(
+          widget.lessonId,
+          selectedPoint!.latitude,
+          selectedPoint!.longitude,
+          selectedAddress ?? '未知位置');
+      if (submitResult != null && submitResult['code'] == 0) {
+        signedCount++;
+      }
     }
 
     _updateEventSubtitle(event, signedCount, total);
   }
 
   // =========================================================================
-  // 🌟 高级算法：在中心点半径内生成一个随机漂移点（模拟真人在教室里的位置）
+  // 在中心点半径内生成随机漂移点
   // =========================================================================
-  Map<String, double> _getRandomOffsetPoint(double centerLat, double centerLng, double maxRadiusM) {
-    // 地球子午线周长约 40008000 米，1 度纬度约 111133 米
+  Map<String, double> _getRandomOffsetPoint(
+      double centerLat, double centerLng, double maxRadiusM) {
     const double metersPerDegreeLat = 111133.0;
-    // 经度对应的米数随纬度变化
-    final double metersPerDegreeLng = metersPerDegreeLat * math.cos(centerLat * math.pi / 180.0);
+    final double metersPerDegreeLng =
+        metersPerDegreeLat * math.cos(centerLat * math.pi / 180.0);
 
-    // 随机距离：取最大半径的 5% 到 30% 之间，保证绝对在圈内，又不会太离谱
-    final double randomRatio = 0.05 + (math.Random().nextDouble() * 0.25);
+    final double randomRatio =
+        0.05 + (math.Random().nextDouble() * 0.25);
     final double randomDistance = maxRadiusM * randomRatio;
+    final double randomAngle =
+        math.Random().nextDouble() * 2 * math.pi;
 
-    // 随机角度 (0 到 2π)
-    final double randomAngle = math.Random().nextDouble() * 2 * math.pi;
-
-    // 计算经纬度偏移量
-    final double deltaLat = (randomDistance * math.sin(randomAngle)) / metersPerDegreeLat;
-    final double deltaLng = (randomDistance * math.cos(randomAngle)) / metersPerDegreeLng;
+    final double deltaLat =
+        (randomDistance * math.sin(randomAngle)) / metersPerDegreeLat;
+    final double deltaLng =
+        (randomDistance * math.cos(randomAngle)) / metersPerDegreeLng;
 
     return {
       'lat': centerLat + deltaLat,
@@ -477,8 +541,8 @@ mixin _ConnectMixin on _PresentationPageStateBase {
     };
   }
 
-  // 抽离出来更新状态的方法
-  void _updateEventSubtitle(TimelineEvent event, int signedCount, int total) {
+  void _updateEventSubtitle(
+      TimelineEvent event, int signedCount, int total) {
     String subtitle;
     if (total == 0) {
       subtitle = '无账号';

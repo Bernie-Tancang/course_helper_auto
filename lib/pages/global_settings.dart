@@ -12,26 +12,25 @@ class _GlobalSettingsPageState extends State<GlobalSettingsPage> {
   final _urlController = TextEditingController();
   final _keyController = TextEditingController();
   final _modelController = TextEditingController();
-  
-  // 延时答题控制器
+
   final _delayMinController = TextEditingController();
   final _delaySecController = TextEditingController();
 
   bool _enableFakeCourse = false;
   bool _enableDebug = true;
   bool _enableAiAnswer = false;
-  bool _forceAiImage = false; // 👈 新增：强制读图开关
+  bool _forceAiImage = false;
+  bool _useSource91 = true;
 
   @override
   void initState() {
     super.initState();
     final prefs = StorageManager.prefs;
-    
+
     _urlController.text = prefs.getString('ai_url') ?? 'https://api.openai.com/v1/chat/completions';
     _keyController.text = prefs.getString('ai_key') ?? '';
     _modelController.text = prefs.getString('ai_model') ?? 'gpt-3.5-turbo';
-    
-    // 读取延时设置，默认 0分0秒 (即不延时)
+
     int delaySeconds = prefs.getInt('ai_delay_seconds') ?? 0;
     _delayMinController.text = (delaySeconds ~/ 60).toString();
     _delaySecController.text = (delaySeconds % 60).toString();
@@ -40,6 +39,7 @@ class _GlobalSettingsPageState extends State<GlobalSettingsPage> {
     _enableDebug = prefs.getBool('enable_debug') ?? true;
     _enableAiAnswer = prefs.getBool('enable_ai_answer') ?? false;
     _forceAiImage = prefs.getBool('ai_force_image') ?? false;
+    _useSource91 = prefs.getBool('use_source_91') ?? true;
   }
 
   void _saveSetting(String key, dynamic value) {
@@ -83,9 +83,22 @@ class _GlobalSettingsPageState extends State<GlobalSettingsPage> {
               _saveSetting('enable_fake_course', val);
             },
           ),
-          
+
           const Divider(height: 40),
-          
+
+          const Text('雨课堂签到设置', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+          SwitchListTile(
+            title: const Text('一键签到使用 source=91（免 ticket）'),
+            subtitle: const Text('当前服务端兼容来源；若失效请关闭，并改用扫码流程 source=21+ticket'),
+            value: _useSource91,
+            onChanged: (val) {
+              setState(() => _useSource91 = val);
+              _saveSetting('use_source_91', val);
+            },
+          ),
+
+          const Divider(height: 40),
+
           const Text('AI 自动答题设置', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
           SwitchListTile(
             title: const Text('开启自动答题'),
@@ -106,7 +119,10 @@ class _GlobalSettingsPageState extends State<GlobalSettingsPage> {
           ),
           TextField(
             controller: _urlController,
-            decoration: const InputDecoration(labelText: 'API Base URL', hintText: 'https://api.openai.com/v1/chat/completions'),
+            decoration: const InputDecoration(
+              labelText: 'API Base URL',
+              hintText: 'https://api.openai.com/v1/chat/completions',
+            ),
             onChanged: (v) => _saveSetting('ai_url', v),
           ),
           TextField(
@@ -117,12 +133,15 @@ class _GlobalSettingsPageState extends State<GlobalSettingsPage> {
           ),
           TextField(
             controller: _modelController,
-            decoration: const InputDecoration(labelText: '模型名称', hintText: 'gpt-4o / qwen-vl-max / glm-4v'),
+            decoration: const InputDecoration(
+              labelText: '模型名称',
+              hintText: 'gpt-4o / qwen-vl-max / glm-4v',
+            ),
             onChanged: (v) => _saveSetting('ai_model', v),
           ),
-          
+
           const SizedBox(height: 20),
-          const Text('延时答题设置（卡点提交，防查水表）', style: TextStyle(fontWeight: FontWeight.w500)),
+          const Text('延时答题设置（卡点提交）', style: TextStyle(fontWeight: FontWeight.w500)),
           Row(
             children: [
               Expanded(
@@ -147,7 +166,7 @@ class _GlobalSettingsPageState extends State<GlobalSettingsPage> {
           const Padding(
             padding: EdgeInsets.only(top: 8.0),
             child: Text(
-              '说明：例如题目限时 120 秒，这里设置延时 1 分 0 秒，则 AI 会在倒计时剩 60 秒时自动开始答题并提交。',
+              '说明：这里填的是“倒计时还剩多少时间开始答”。例如总限时 120 秒，填 1 分 0 秒，则倒计时剩 60 秒时 AI 开始答题并提交。填 0 秒表示收到题立刻答。',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ),
