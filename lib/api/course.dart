@@ -217,7 +217,8 @@ class RCCourseApi extends Api {
     }
 
     Map<String, dynamic> coursesMap = {
-      for (var courseItem in courses['data']) courseItem['course_id'].toString(): courseItem
+      for (var courseItem in courses['data'])
+        courseItem['course_id'].toString(): courseItem
     };
 
     List<Course> contentList = [];
@@ -283,81 +284,43 @@ class RCCourseApi extends Api {
     }
   }
 
-  /// 新版扫码流程：
-  /// /app/scan → 判断 dynamic_checkin → /qr-code/verify → ticket → /lesson/checkin(source:21)
+  /// 扫码流程固定走新版 source=21 + ticket，不受 use_source_91 影响
   Future<int?> scan(String qrCodeUrl) async {
-    // 官方字段是 scan_url；旧版/兼容字段是 url
-    var scanResp = await ApiService.sendRequest(
-      '/api/v3/app/scan',
+    final url = '/api/v3/app/scan';
+    final jsonData = {'url': qrCodeUrl};
+    final response = await ApiService.sendRequest(
+      url,
       method: 'POST',
-      body: {'scan_url': qrCodeUrl},
+      body: jsonData,
       userId: user?.uid,
     );
+    if (response == null) return null;
 
-    if (scanResp == null || scanResp.data['code'] != 0) {
-      scanResp = await ApiService.sendRequest(
-        '/api/v3/app/scan',
-        method: 'POST',
-        body: {'url': qrCodeUrl},
-        userId: user?.uid,
-      );
-    }
+    final data = response.data;
+    final int code = data['code'];
+    if (code != 0) return code;
 
-    if (scanResp == null) return null;
+    final lessonId = data['data']?['value']?.toString();
+    if (lessonId == null || lessonId.isEmpty) return -1;
 
-    final scanJson = scanResp.data;
-    final int scanCode = scanJson['code'];
-    if (scanCode != 0) return scanCode;
-
-    final scanData = (scanJson['data'] is Map)
-        ? Map<String, dynamic>.from(scanJson['data'])
-        : <String, dynamic>{};
-
-    final type = scanData['type']?.toString();
-    final lessonIdFromScan =
-        (scanData['value'] ?? scanData['lessonId'])?.toString();
-
-    // 非动态码：兼容旧逻辑，直接签到
-    if (type != 'dynamic_checkin' &&
-        lessonIdFromScan != null &&
-        lessonIdFromScan.isNotEmpty) {
-      return await checkIn(
-        lessonIdFromScan,
-        source: 21,
-        joinIfNotIn: true,
-      );
-    }
-
-    // 动态码：先 verify 拿 ticket
+    final verifyUrl = '/api/v3/app/qr-code/verify';
+    final verifyJson = {
+      'qrContent': qrCodeUrl,
+      'qrTime': DateTime.now().millisecondsSinceEpoch,
+    };
     final verifyResp = await ApiService.sendRequest(
-      '/api/v3/app/qr-code/verify',
+      verifyUrl,
       method: 'POST',
-      headers: {'X-App-Flow': 'v3'},
-      body: {
-        'qrContent': qrCodeUrl,
-        'qrTime': DateTime.now().millisecondsSinceEpoch,
-      },
+      body: verifyJson,
       userId: user?.uid,
     );
-
     if (verifyResp == null) return null;
 
-    final verifyJson = verifyResp.data;
-    final int verifyCode = verifyJson['code'];
+    final verifyData = verifyResp.data;
+    final int verifyCode = verifyData['code'];
     if (verifyCode != 0) return verifyCode;
 
-    final vdata = (verifyJson['data'] is Map)
-        ? Map<String, dynamic>.from(verifyJson['data'])
-        : <String, dynamic>{};
-
-    final ticket = vdata['ticket']?.toString();
-    final lessonId =
-        (vdata['lessonId'] ?? vdata['value'] ?? lessonIdFromScan)?.toString();
-
-    if (lessonId == null || lessonId.isEmpty) {
-      return -1;
-    }
-
+    final ticket = verifyData['data']?['ticket']?.toString();
     return await checkIn(
       lessonId,
       ticket: ticket,
