@@ -8,6 +8,7 @@ on:
 
 env:
   JAVA_VERSION: "17"
+  FLUTTER_VERSION: "3.41.8"
 
 jobs:
   build:
@@ -39,7 +40,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.41.8"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -55,26 +56,34 @@ jobs:
 
       - name: Extract version
         id: version
+        shell: bash
         run: |
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | tr -d '[:space:]')
           echo "APP_VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "Using app version: $VERSION"
 
-      - name: Setup Android signing (Android only)
+      - name: Setup Android SDK (platform 37 / build-tools 36)
         if: matrix.platform == 'android'
+        shell: bash
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/anerycoft.jks
-          echo "storePassword=${{ secrets.STORE_PASSWORD }}" > android/key.properties
-          echo "keyPassword=${{ secrets.KEY_PASSWORD }}" >> android/key.properties
-          echo "keyAlias=${{ secrets.KEY_ALIAS }}" >> android/key.properties
-          echo "storeFile=../anerycoft.jks" >> android/key.properties
+          set -e
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found at $SDKMANAGER, skip explicit install"
+            exit 0
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+
+      # 注意：这里刻意去掉了原 workflow 的 Setup Android signing 步骤。
+      # 没有 key.properties 时，android/app/build.gradle.kts 会使用 debug 签名，适合自用。
+      # 如果以后要正式签名，再添加 Secrets 并恢复 signing 步骤。
 
       - name: Align deployment target (iOS only)
         if: matrix.platform == 'ios'
         working-directory: ios
         run: |
-          sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g" \
-            Runner.xcodeproj/project.pbxproj
+          sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g" Runner.xcodeproj/project.pbxproj
 
       - name: Build Android APK (split-per-abi)
         if: matrix.platform == 'android'
@@ -86,6 +95,7 @@ jobs:
 
       - name: Rename APKs
         if: matrix.platform == 'android'
+        shell: bash
         run: |
           VERSION="${{ steps.version.outputs.APP_VERSION }}"
           cd build/app/outputs/flutter-apk
@@ -97,6 +107,7 @@ jobs:
 
       - name: Package unsigned IPA
         if: matrix.platform == 'ios'
+        shell: bash
         run: |
           set -euo pipefail
           VERSION="${{ steps.version.outputs.APP_VERSION }}"
@@ -129,10 +140,10 @@ jobs:
     name: Create GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
       actions: read
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -148,23 +159,14 @@ jobs:
           TAG=${GITHUB_REF#refs/tags/}
           echo "VERSION=$TAG" >> $GITHUB_OUTPUT
 
-      - name: Get tag message
-        id: tag_message
-        run: |
-          git fetch --tags --force
-          TAG=${{ steps.get_version.outputs.VERSION }}
-          TAG_MSG=$(git for-each-ref refs/tags/$TAG --format='%(contents)')
-          echo "TAG_MSG<<EOF" >> $GITHUB_ENV
-          echo "$TAG_MSG" >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
+      - name: Create or update Release
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             release-assets/android-apk/*.apk
             release-assets/ios-ipa/*.ipa
           name: Release ${{ steps.get_version.outputs.VERSION }}
           tag_name: ${{ steps.get_version.outputs.VERSION }}
-          body: ${{ env.TAG_MSG }}
-          update_release: true
+          generate_release_notes: true
+          overwrite_files: true
+          fail_on_unmatched_files: false
