@@ -38,6 +38,13 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Patch Pub cache jcenter
+        shell: bash
+        run: |
+          find "$HOME/.pub-cache" -type f \( -name "build.gradle" -o -name "build.gradle.kts" \) \
+            -exec sed -i 's/jcenter()/mavenCentral()/g' {} +
+          echo "Patched jcenter references in Pub cache"
+
       - name: Extract version
         id: version
         shell: bash
