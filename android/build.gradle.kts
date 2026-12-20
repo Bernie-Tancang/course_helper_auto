@@ -19,7 +19,7 @@ subprojects {
             if (currentNamespace.isNullOrEmpty()) {
                 androidExtension.namespace = project.group.toString()
             }
-            androidExtension.compileSdk = 36
+            androidExtension.compileSdk = 37
             androidExtension.lint {
                 checkDependencies = false
                 abortOnError = false

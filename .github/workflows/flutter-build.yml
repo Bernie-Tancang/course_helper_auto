@@ -53,13 +53,16 @@ jobs:
           echo "APP_VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "Using app version: $VERSION"
 
-      - name: Setup Android SDK 36
+      - name: Setup Android SDK 37
         shell: bash
         run: |
           set -e
           SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          "$SDKMANAGER" --channel=3 "platforms;android-37" "build-tools;36.0.0" "platform-tools" || "$SDKMANAGER" "platforms;android-37.0" "platform-tools"
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
 
       - name: Build Android APK (split-per-abi)
         run: flutter build apk --release --split-per-abi
