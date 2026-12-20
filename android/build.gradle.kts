@@ -19,17 +19,14 @@ subprojects {
             if (currentNamespace.isNullOrEmpty()) {
                 androidExtension.namespace = project.group.toString()
             }
-            // 强制设置 compileSdk 以支持新版本 API（permission_handler 需要 37）
             androidExtension.compileSdk = 36
-            // 禁用 lint 检查
             androidExtension.lint {
                 checkDependencies = false
                 abortOnError = false
                 checkReleaseBuilds = false
             }
         }
-        
-        // 强制使用 Flutter V2 embedding
+
         project.plugins.withId("com.android.library") {
             project.tasks.withType(JavaCompile::class.java).configureEach {
                 doFirst {
@@ -38,7 +35,7 @@ subprojects {
             }
         }
     }
-    
+
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
@@ -47,15 +44,18 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
-tasks.register<Delete>("clean") {
-    delete(rootProject.layout.buildDirectory)
-}
-
-// 修复 AGP 9 下第三方插件 kotlin-android 应用顺序问题
+// AGP 9 下给第三方插件补 com.android.library，但不能误伤 :app
 subprojects {
-    pluginManager.withPlugin("org.jetbrains.kotlin.android") {
-        if (!pluginManager.hasPlugin("com.android.library")) {
-            pluginManager.apply("com.android.library")
+    if (name != "app") {
+        pluginManager.withPlugin("org.jetbrains.kotlin.android") {
+            if (!pluginManager.hasPlugin("com.android.application") &&
+                !pluginManager.hasPlugin("com.android.library")) {
+                pluginManager.apply("com.android.library")
+            }
         }
     }
+}
+
+tasks.register<Delete>("clean") {
+    delete(rootProject.layout.buildDirectory)
 }
