@@ -1,4 +1,3 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -15,15 +14,10 @@ if (keystorePropertiesFile.exists()) {
     println("key.properties not found. Will use debug signing.")
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_11)
-    }
-}
 
 android {
     namespace = "com.anerycoft.coursehelper"
-    compileSdk = maxOf(flutter.compileSdkVersion, 37)
+    compileSdk = maxOf(flutter.compileSdkVersion, 36)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
