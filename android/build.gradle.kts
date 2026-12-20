@@ -50,3 +50,12 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
+
+// 修复 AGP 9 下第三方插件 kotlin-android 应用顺序问题
+subprojects {
+    pluginManager.withPlugin("org.jetbrains.kotlin.android") {
+        if (!pluginManager.hasPlugin("com.android.library")) {
+            pluginManager.apply("com.android.library")
+        }
+    }
+}

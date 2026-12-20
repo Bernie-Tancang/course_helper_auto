@@ -160,6 +160,6 @@ jobs:
             release-assets/ios-ipa/*.ipa
           name: Release ${{ steps.get_version.outputs.VERSION }}
           tag_name: ${{ steps.get_version.outputs.VERSION }}
-          generate_release_notes: true
+          body_path: release_notes.md
           overwrite_files: true
           fail_on_unmatched_files: false
